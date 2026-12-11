@@ -611,6 +611,42 @@ fn key_rotation_bounds_the_old_epoch_and_keeps_the_subject_line() {
         ),
         Err(DeKyxError::IssuerNotAuthorized)
     );
+
+    // Revocation is final: nothing puts a compromised epoch back in use.
+    for status in [IssuerStatus::Active, IssuerStatus::Suspended] {
+        assert_eq!(
+            directory.set_status(&id(40), 2, status),
+            Err(DeKyxError::IssuerRevoked)
+        );
+    }
+    assert_eq!(
+        directory.issuer(&id(40), 2).unwrap().status,
+        IssuerStatus::Revoked
+    );
+    assert_eq!(
+        directory.verifier(&id(40), 2).unwrap().verify_eligibility(
+            &requirement_for(&second, 44, 45, &qualification),
+            &context,
+            &new_presentation,
+            400,
+        ),
+        Err(DeKyxError::IssuerNotAuthorized)
+    );
+    // Suspension is the reversible state.
+    directory
+        .set_status(&id(40), 3, IssuerStatus::Suspended)
+        .unwrap();
+    assert_eq!(
+        directory.current_epoch(&id(40), SubjectKind::LegalEntity, 400),
+        None
+    );
+    directory
+        .set_status(&id(40), 3, IssuerStatus::Active)
+        .unwrap();
+    assert_eq!(
+        directory.current_epoch(&id(40), SubjectKind::LegalEntity, 400),
+        Some(3)
+    );
 }
 
 #[test]

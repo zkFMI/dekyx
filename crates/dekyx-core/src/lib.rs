@@ -290,17 +290,23 @@ impl IssuerDirectory {
         Ok(())
     }
 
+    /// Suspends, resumes or revokes one key epoch. Suspension can be lifted.
+    /// Revocation is where a compromised key ends up, so it is final.
     pub fn set_status(
         &mut self,
         issuer_id: &Identifier,
         key_epoch: u64,
         status: IssuerStatus,
     ) -> Result<(), DeKyxError> {
-        self.registry
+        let issuer = self
+            .registry
             .issuers
             .get_mut(&issuer_key(issuer_id, key_epoch))
-            .ok_or(DeKyxError::UnknownIssuer)?
-            .status = status;
+            .ok_or(DeKyxError::UnknownIssuer)?;
+        if issuer.status == IssuerStatus::Revoked && status != IssuerStatus::Revoked {
+            return Err(DeKyxError::IssuerRevoked);
+        }
+        issuer.status = status;
         Ok(())
     }
 
@@ -1524,6 +1530,8 @@ pub enum DeKyxError {
     DuplicateIssuerEpoch,
     #[error("issuer key epoch must exceed every registered epoch and change the key")]
     InvalidKeyRotation,
+    #[error("issuer key epoch was revoked, and revocation is final")]
+    IssuerRevoked,
     #[error("no revocation status list was published for this issuer key epoch")]
     MissingStatusList,
     #[error("issuer is not active or authorized for this subject kind")]
