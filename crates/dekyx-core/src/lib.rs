@@ -26,6 +26,7 @@ use zkfmi_crypto::{
 };
 
 mod custody;
+pub mod pqc;
 pub use custody::EncryptedCredentialWitness;
 
 pub type Digest32 = [u8; 32];
@@ -1227,6 +1228,145 @@ pub trait EligibilityProvider {
 pub struct DeKyxVerifier<'a> {
     pub issuers: &'a IssuerRegistry,
     pub status_list: &'a RevocationStatusList,
+}
+
+impl DeKyxVerifier<'_> {
+    /// Policy-enforcing eligibility verification: under `PqcMode::On`, classical
+    /// Ristretto `AnonymousPresentation` is refused fail-closed.
+    pub fn verify_eligibility_for_policy(
+        &self,
+        policy: Option<&zkfmi_crypto::mode::DeploymentCryptoPolicy>,
+        requirement: &EligibilityRequirement,
+        context: &PresentationContext,
+        evidence: &AnonymousPresentation,
+        now: u64,
+    ) -> Result<VerifiedEligibility, DeKyxError> {
+        if let Some(active) = policy {
+            active
+                .require_proof_security(zkfmi_crypto::mode::ProofSecurity::Classical)
+                .map_err(|_| DeKyxError::InvalidAnonymousProof)?;
+        }
+        self.verify_eligibility(requirement, context, evidence, now)
+    }
+
+    /// Verify a post-quantum unlinkable `PqcPresentation` against the registered
+    /// active issuer in `self.issuers` (binding the issuer's registered Ed25519+ML-DSA-65
+    /// key, status-list revocation check, and `requirement_claims_digest`).
+    pub fn verify_pqc_presentation(
+        &self,
+        expected_policy: &zkfmi_crypto::mode::DeploymentCryptoPolicy,
+        requirement: &EligibilityRequirement,
+        presentation: &pqc::PqcPresentation,
+        expected_scope: &[u8],
+        expected_request_context: Digest32,
+        now: u64,
+    ) -> Result<[u8; 64], DeKyxError> {
+        if presentation.cohort.issuer_id != requirement.issuer_id
+            || requirement.issuer_id == ZERO
+            || requirement.issuer_key_epoch == 0
+            || requirement.issuer_namespace_digest == ZERO
+            || presentation.cohort.claims_digest != pqc::requirement_claims_digest(requirement)?
+        {
+            return Err(DeKyxError::RequirementMismatch);
+        }
+        let issuer = self
+            .issuers
+            .issuer(&requirement.issuer_id, requirement.issuer_key_epoch)?;
+        if !issuer.active_for(requirement.subject_kind, now)
+            || issuer.namespace_digest != requirement.issuer_namespace_digest
+        {
+            return Err(DeKyxError::IssuerNotAuthorized);
+        }
+        self.status_list.verify(issuer, now)?;
+        let cohort_digest = presentation.cohort.digest()?;
+        if self
+            .status_list
+            .revoked_credentials
+            .binary_search(&cohort_digest)
+            .is_ok()
+        {
+            return Err(DeKyxError::RevokedCredential);
+        }
+        let mut registered_hybrid_pk = Vec::with_capacity(32 + issuer.pq_public_key.len());
+        registered_hybrid_pk.extend_from_slice(&issuer.public_key);
+        registered_hybrid_pk.extend_from_slice(&issuer.pq_public_key);
+        presentation.verify(
+            expected_policy,
+            &registered_hybrid_pk,
+            expected_scope,
+            expected_request_context,
+            now,
+        )
+    }
+}
+
+/// Post-quantum `EligibilityProvider` backed by unlinkable Merkle cohort
+/// `PqcPresentation` proofs and registered Ed25519 + ML-DSA-65 issuers.
+pub struct PqcDeKyxVerifier<'a> {
+    pub policy: &'a zkfmi_crypto::mode::DeploymentCryptoPolicy,
+    pub issuers: &'a IssuerRegistry,
+    pub status_list: &'a RevocationStatusList,
+}
+
+impl EligibilityProvider for PqcDeKyxVerifier<'_> {
+    type Evidence = pqc::PqcPresentation;
+
+    fn verify_eligibility(
+        &self,
+        requirement: &EligibilityRequirement,
+        context: &PresentationContext,
+        evidence: &Self::Evidence,
+        now: u64,
+    ) -> Result<VerifiedEligibility, DeKyxError> {
+        if context.valid_until < now || context.scope_digest != requirement.scope_digest {
+            return Err(DeKyxError::RequirementMismatch);
+        }
+        let verifier = DeKyxVerifier {
+            issuers: self.issuers,
+            status_list: self.status_list,
+        };
+        let scoped_nullifier = verifier.verify_pqc_presentation(
+            self.policy,
+            requirement,
+            evidence,
+            &context.scope_digest,
+            context.request_digest,
+            now,
+        )?;
+        let issuer = self
+            .issuers
+            .issuer(&requirement.issuer_id, requirement.issuer_key_epoch)?;
+        let nullifier_32: [u8; 32] = Sha256::new()
+            .chain_update(b"DEKYX:PQC-VERIFIED-NULLIFIER:v1")
+            .chain_update(scoped_nullifier)
+            .finalize()
+            .into();
+        let line_id: [u8; 32] = Sha256::new()
+            .chain_update(b"DEKYX:PQC-SUBJECT-LINE:v1")
+            .chain_update(requirement.issuer_id)
+            .chain_update(context.scope_digest)
+            .chain_update(scoped_nullifier)
+            .finalize()
+            .into();
+        let proof_digest: [u8; 32] = Sha256::new()
+            .chain_update(b"DEKYX:PQC-PRESENTATION-DIGEST:v1")
+            .chain_update(&evidence.proof)
+            .finalize()
+            .into();
+        Ok(VerifiedEligibility {
+            issuer_id: requirement.issuer_id,
+            issuer_key_epoch: requirement.issuer_key_epoch,
+            issuer_namespace_digest: issuer.namespace_digest,
+            subject_kind: requirement.subject_kind,
+            // Zeroed deliberately: unlinkable Merkle cohort presentation reveals no static subject ID.
+            subject_commitment: [0u8; 32],
+            subject_nullifier: nullifier_32,
+            subject_line_id: line_id,
+            policy_digest: requirement.policy_digest,
+            proof_digest,
+            valid_until: evidence.cohort.valid_until.min(context.valid_until),
+        })
+    }
 }
 
 impl EligibilityProvider for DeKyxVerifier<'_> {
