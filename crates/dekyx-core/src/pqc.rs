@@ -181,7 +181,9 @@ fn merkle_parent(left: &[u8; 64], right: &[u8; 64]) -> [u8; 64] {
 
 /// Canonical claims digest binding an `EligibilityRequirement`'s policy,
 /// subject kind, and required qualifications into a `PqcCredentialCohort`.
-pub fn requirement_claims_digest(requirement: &EligibilityRequirement) -> Result<Digest32, DeKyxError> {
+pub fn requirement_claims_digest(
+    requirement: &EligibilityRequirement,
+) -> Result<Digest32, DeKyxError> {
     let mut quals: Vec<Vec<u8>> = requirement
         .required_qualifications
         .iter()
@@ -192,8 +194,8 @@ pub fn requirement_claims_digest(requirement: &EligibilityRequirement) -> Result
     let mut hash = Sha256::new();
     hash.update(b"DEKYX:PQC-CLAIMS-DIGEST:v1");
     hash.update(requirement.policy_digest);
-    let kind_bytes =
-        serde_json::to_vec(&requirement.subject_kind).map_err(|_| DeKyxError::RequirementMismatch)?;
+    let kind_bytes = serde_json::to_vec(&requirement.subject_kind)
+        .map_err(|_| DeKyxError::RequirementMismatch)?;
     hash.update((kind_bytes.len() as u64).to_be_bytes());
     hash.update(&kind_bytes);
     hash.update((quals.len() as u64).to_be_bytes());
@@ -495,8 +497,7 @@ impl Relation for DeKyxUnlinkableRelation {
                 64,
                 witness.and_then(|w| w.siblings.get(level).map(|s| s.as_slice())),
             );
-            let is_right =
-                circuit.secret(witness.and_then(|w| w.path_bits.get(level).copied()));
+            let is_right = circuit.secret(witness.and_then(|w| w.path_bits.get(level).copied()));
             let left = select_bytes(circuit, is_right, &current, &sibling);
             let right = select_bytes(circuit, is_right, &sibling, &current);
             let mut node_preimage = Vec::with_capacity(PQC_NODE_DOMAIN.len() + 128);
@@ -505,11 +506,7 @@ impl Relation for DeKyxUnlinkableRelation {
             node_preimage.extend_from_slice(&right);
             current = sha512(circuit, &node_preimage);
         }
-        bytes::assert_equal(
-            circuit,
-            &current,
-            &bytes::constant(&self.credential_root),
-        );
+        bytes::assert_equal(circuit, &current, &bytes::constant(&self.credential_root));
 
         // 4. Deterministic scope-bound nullifier.
         let mut null_preimage = Vec::with_capacity(
