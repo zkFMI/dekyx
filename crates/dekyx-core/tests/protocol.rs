@@ -112,8 +112,7 @@ fn selective_qualification_proof_hides_other_attributes_and_consumes_context_onc
         )
         .unwrap();
     // Exercise the actual persisted bytes and restore independent key handles.
-    let directory = std::path::PathBuf::from(std::env::var("TMPDIR").unwrap())
-        .join(format!("dekyx-custody-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("dekyx-custody-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("credential-witness.json");
     std::fs::write(&path, serde_json::to_vec(&custody).unwrap()).unwrap();
